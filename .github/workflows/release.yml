@@ -1,0 +1,24 @@
+name: Release
+
+# Push a tag like v0.1.0 to release. Go modules need no registry: the tag is the release, and
+# pkg.go.dev picks it up (the step below asks the Go module proxy to fetch it straight away).
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: go vet ./... && go test -race ./...
+      - run: gh release create "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: curl -fsS "https://proxy.golang.org/github.com/socialmcp/socialmcp-go/@v/${GITHUB_REF_NAME}.info"
