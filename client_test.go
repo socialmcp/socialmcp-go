@@ -86,6 +86,18 @@ func TestExplainsMissingAPIKey(t *testing.T) {
 	}
 }
 
+func TestNeverPrintsTheAPIKey(t *testing.T) {
+	f := newFakeAPI(t)
+	c := newClient(t, f)
+	for _, format := range []string{"%v", "%+v", "%#v", "%s"} {
+		for _, v := range []any{c, *c} {
+			if out := fmt.Sprintf(format, v); strings.Contains(out, "smcp_test") {
+				t.Fatalf("%s of %T shows the API key: %s", format, v, out)
+			}
+		}
+	}
+}
+
 // --- resources ---
 
 func TestCallsEveryEndpoint(t *testing.T) {
@@ -220,6 +232,32 @@ func TestKeepsGivenIdempotencyKeyAndPassesPostingTimeNext(t *testing.T) {
 	equal(t, strings.TrimSpace(string(f.requests()[0].Body)), `{"text":"Hi","postingTime":"next","idempotencyKey":"mine"}`)
 	equal(t, created.ID, "pst_1")
 	equal(t, created.AlsoCreated[0].ID, "pst_2")
+}
+
+// An empty list the caller built (say, accounts filtered down to none) must reach the API, which
+// rejects it, rather than be dropped: a missing "accounts" means every default network, and a missing
+// "accounts" on PUT /posting-times means every connected account.
+func TestSendsEmptyAccountAndNetworkListsInsteadOfDroppingThem(t *testing.T) {
+	f := newFakeAPI(t)
+	f.onTimes("POST", "/api/v1/posts", 1, reply(422, apiError("invalid_request", "accounts: Too small")))
+	f.on("POST", "/api/v1/posts", reply(201, post(nil)))
+	f.on("PUT", "/api/v1/posting-times", reply(422, apiError("invalid_request", "accounts: Too small")))
+	c := newClient(t, f)
+	_, err := c.Posts.Create(ctx, socialmcp.PostCreateParams{Text: "Hi", Accounts: []string{}, Networks: []socialmcp.Network{}, IdempotencyKey: "k"})
+	if !errors.Is(err, socialmcp.ErrUnprocessableEntity) {
+		t.Fatalf("got %v", err)
+	}
+	_, err = c.PostingTimes.Set(ctx, socialmcp.SetPostingTimesParams{Times: []socialmcp.PostingTime{}, Accounts: []string{}})
+	if !errors.Is(err, socialmcp.ErrUnprocessableEntity) {
+		t.Fatalf("got %v", err)
+	}
+	reqs := f.requests()
+	equal(t, strings.TrimSpace(string(reqs[0].Body)), `{"text":"Hi","idempotencyKey":"k","networks":[],"accounts":[]}`)
+	equal(t, strings.TrimSpace(string(reqs[1].Body)), `{"times":[],"accounts":[]}`)
+
+	// Left nil, they are still left out.
+	must[*socialmcp.CreatedPost](t)(c.Posts.Create(ctx, socialmcp.PostCreateParams{Text: "Hi", IdempotencyKey: "k"}))
+	equal(t, strings.TrimSpace(string(f.requests()[2].Body)), `{"text":"Hi","idempotencyKey":"k"}`)
 }
 
 func TestKeepsUnknownFieldsReachable(t *testing.T) {

@@ -58,6 +58,13 @@ func TestLiveSchedulesFindsEditsCancelsAndDeletesAPost(t *testing.T) {
 	}
 
 	when := time.Now().Add(30 * 24 * time.Hour).UTC().Truncate(time.Minute)
+
+	// An empty accounts list is refused, not taken as "every default network".
+	_, err := c.Posts.Create(ctx, socialmcp.PostCreateParams{Text: "SDK live test (never published)", Accounts: []string{}, ScheduledAt: when})
+	if !errors.Is(err, socialmcp.ErrUnprocessableEntity) {
+		t.Fatalf("empty accounts: got %v, want ErrUnprocessableEntity", err)
+	}
+
 	created := must[*socialmcp.CreatedPost](t)(c.Posts.Create(ctx, socialmcp.PostCreateParams{
 		Text: "SDK live test (never published)", Accounts: []string{account.ID}, ScheduledAt: when,
 	}))

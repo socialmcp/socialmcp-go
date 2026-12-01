@@ -91,6 +91,14 @@ func WithHeader(key, value string) Option {
 	}
 }
 
+// String describes the client without its API key, so printing or logging it never shows the key.
+func (c Client) String() string {
+	return fmt.Sprintf("socialmcp.Client{BaseURL: %q, APIKey: [redacted]}", c.cfg.baseURL)
+}
+
+// GoString is String, for %#v.
+func (c Client) GoString() string { return c.String() }
+
 // NewClient returns a client. With no WithAPIKey option it reads SOCIALMCP_API_KEY, and returns
 // ErrNoAPIKey when neither is set.
 func NewClient(opts ...Option) (*Client, error) {

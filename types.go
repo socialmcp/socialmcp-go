@@ -274,9 +274,11 @@ type PostCreateParams struct {
 	Text string `json:"text,omitempty"`
 	// Parts are one item per post in a thread, on networks that take threads.
 	Parts []Part `json:"parts,omitempty"`
-	// Networks default to your default networks (Settings).
+	// Networks default to your default networks (Settings) when nil. An empty, non-nil list is sent
+	// as it is, and the API rejects it.
 	Networks []Network `json:"networks,omitempty"`
-	// Accounts are specific account ids, instead of networks.
+	// Accounts are specific account ids, instead of networks. Like Networks, nil leaves them out and
+	// an empty list is sent (and rejected), so a list filtered down to nothing never posts everywhere.
 	Accounts []string `json:"accounts,omitempty"`
 	// ScheduledAt is when to post. Leave it zero to post now.
 	ScheduledAt time.Time `json:"-"`
@@ -295,8 +297,19 @@ func (p PostCreateParams) MarshalJSON() ([]byte, error) {
 	type alias PostCreateParams
 	return json.Marshal(struct {
 		alias
-		ScheduledAt string `json:"scheduledAt,omitempty"`
-	}{alias(p), FormatTime(p.ScheduledAt)})
+		ScheduledAt string     `json:"scheduledAt,omitempty"`
+		Networks    *[]Network `json:"networks,omitempty"`
+		Accounts    *[]string  `json:"accounts,omitempty"`
+	}{alias(p), FormatTime(p.ScheduledAt), unlessNil(p.Networks), unlessNil(p.Accounts)})
+}
+
+// unlessNil points to s, or is nil when s is: with omitempty, a nil slice is left out of the JSON
+// while an empty one is sent as [].
+func unlessNil[T any](s []T) *[]T {
+	if s == nil {
+		return nil
+	}
+	return &s
 }
 
 // PostUpdateParams edit or reschedule a post that hasn't gone out. Only what you set changes.
@@ -472,8 +485,17 @@ func (v *Me) UnmarshalJSON(b []byte) error {
 type SetPostingTimesParams struct {
 	// Times are the slots. An empty list turns them off.
 	Times []PostingTime `json:"times"`
-	// Accounts are account ids. Default: every connected account.
+	// Accounts are account ids. nil: every connected account. An empty, non-nil list is sent as it
+	// is, and the API rejects it.
 	Accounts []string `json:"accounts,omitempty"`
+}
+
+func (p SetPostingTimesParams) MarshalJSON() ([]byte, error) {
+	type alias SetPostingTimesParams
+	return json.Marshal(struct {
+		alias
+		Accounts *[]string `json:"accounts,omitempty"`
+	}{alias(p), unlessNil(p.Accounts)})
 }
 
 // SetPostingTimesResult is what PostingTimes.Set returns.
