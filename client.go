@@ -54,6 +54,7 @@ type config struct {
 	apiKey     string
 	baseURL    string
 	timeout    time.Duration
+	timeoutSet bool
 	maxRetries int
 	httpClient *http.Client
 	header     http.Header
@@ -72,7 +73,9 @@ func WithBaseURL(u string) Option {
 
 // WithTimeout sets how long one attempt may take before it is abandoned. Default 60 seconds.
 // Zero (or less) means no timeout, like http.Client's Timeout; the context's deadline still applies.
-func WithTimeout(d time.Duration) Option { return func(c *config) { c.timeout = d } }
+func WithTimeout(d time.Duration) Option {
+	return func(c *config) { c.timeout, c.timeoutSet = d, true }
+}
 
 // WithMaxRetries sets how many times a network error, timeout or 5xx answer is retried. Default 2.
 func WithMaxRetries(n int) Option { return func(c *config) { c.maxRetries = n } }
@@ -172,7 +175,7 @@ func (c *Client) do(ctx context.Context, req request, out any, opts []Option) er
 	case req.body != nil:
 		b, err := json.Marshal(req.body)
 		if err != nil {
-			return fmt.Errorf("socialmcp: encoding the request: %w", err)
+			return newError(err, "encoding the request")
 		}
 		payload, contentType = b, "application/json"
 	case req.form != nil:
@@ -200,7 +203,7 @@ func (c *Client) do(ctx context.Context, req request, out any, opts []Option) er
 		hreq, err := http.NewRequestWithContext(actx, req.method, target, body)
 		if err != nil {
 			cancel()
-			return fmt.Errorf("socialmcp: %w", err)
+			return newError(err, "building the request")
 		}
 		if body != nil {
 			hreq.ContentLength = length
@@ -231,12 +234,12 @@ func (c *Client) do(ctx context.Context, req request, out any, opts []Option) er
 		cancel()
 		if err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return newError(ctx.Err(), "request stopped")
 			}
 			cerr := &ConnectionError{Timeout: timedOut || isTimeout(err), Err: err}
 			if attempt < cfg.maxRetries {
 				if err := sleep(ctx, backoff(attempt)); err != nil {
-					return err
+					return newError(err, "request stopped")
 				}
 				continue
 			}
@@ -245,7 +248,7 @@ func (c *Client) do(ctx context.Context, req request, out any, opts []Option) er
 		if res.StatusCode >= 200 && res.StatusCode < 300 {
 			if out != nil && len(bytes.TrimSpace(data)) > 0 {
 				if err := json.Unmarshal(data, out); err != nil {
-					return fmt.Errorf("socialmcp: decoding the response: %w", err)
+					return newError(err, "SocialMCP answered %d with something this client can't read (%.200q)", res.StatusCode, data)
 				}
 			}
 			return nil
@@ -256,7 +259,7 @@ func (c *Client) do(ctx context.Context, req request, out any, opts []Option) er
 				wait = backoff(attempt)
 			}
 			if err := sleep(ctx, wait); err != nil {
-				return err
+				return newError(err, "request stopped")
 			}
 			continue
 		}
@@ -283,7 +286,10 @@ func retryAfter(h http.Header) (time.Duration, bool) {
 	}
 	var d time.Duration
 	if s, err := strconv.ParseFloat(v, 64); err == nil {
-		d = time.Duration(s * float64(time.Second))
+		if math.IsNaN(s) || math.IsInf(s, 0) {
+			return 0, false
+		}
+		d = time.Duration(min(s, 60) * float64(time.Second))
 	} else if t, err := http.ParseTime(v); err == nil {
 		d = time.Until(t)
 	} else {

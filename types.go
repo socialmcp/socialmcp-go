@@ -2,6 +2,7 @@ package socialmcp
 
 import (
 	"encoding/json"
+	"fmt"
 	"time"
 )
 
@@ -229,11 +230,16 @@ type Post struct {
 	// SlotAt is the posting slot this post was put in; nil when the post has a time of its own.
 	SlotAt *time.Time `json:"slotAt"`
 	// SplitFrom is set when this post was split off another one because its accounts' posting slots differ.
-	SplitFrom      *string    `json:"splitFrom"`
-	PublishedAt    *time.Time `json:"publishedAt"`
-	CreatedVia     string     `json:"createdVia"`
-	CreatedByAgent *string    `json:"createdByAgent"`
-	NeedsApproval  bool       `json:"needsApproval"`
+	SplitFrom   *string    `json:"splitFrom"`
+	PublishedAt *time.Time `json:"publishedAt"`
+	// UpdatedAt is the last time anything about the post changed: edited, moved, or a network's
+	// result (published, failed…). Pass it as PostListParams.UpdatedSince to catch what changed next.
+	UpdatedAt time.Time `json:"updatedAt"`
+	// CreatedVia is where the post was made: "api" (an API key), "cli", "n8n" or "make" (the
+	// SocialMCP CLI and integrations), "mcp" (an AI agent) or "dashboard".
+	CreatedVia     string  `json:"createdVia"`
+	CreatedByAgent *string `json:"createdByAgent"`
+	NeedsApproval  bool    `json:"needsApproval"`
 	// Targets are each network's result.
 	Targets []Target `json:"targets"`
 	raw
@@ -343,6 +349,9 @@ type PostListParams struct {
 	Limit int
 	// Cursor is a page's NextCursor. Posts.ListAll follows it for you.
 	Cursor string
+	// UpdatedSince keeps posts changed at or after this time, least recently changed first. Use the
+	// UpdatedAt of the last post you saw.
+	UpdatedSince time.Time
 }
 
 // PostPage is one page of posts.
@@ -429,6 +438,15 @@ type Upload struct {
 	UploadURL string    `json:"uploadUrl"`
 	ExpiresAt time.Time `json:"expiresAt"`
 }
+
+// String describes the upload without its link, which is a permission to upload like an API key.
+func (u Upload) String() string {
+	return fmt.Sprintf("socialmcp.Upload{ID: %q, MediaID: %q, Size: %d, PartSize: %d, Parts: %d, UploadURL: [redacted], ExpiresAt: %s}",
+		u.ID, u.MediaID, u.Size, u.PartSize, u.Parts, u.ExpiresAt.Format(time.RFC3339))
+}
+
+// GoString is String, for %#v.
+func (u Upload) GoString() string { return u.String() }
 
 // PlanName names a plan.
 type PlanName struct {

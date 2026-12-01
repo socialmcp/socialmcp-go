@@ -33,6 +33,9 @@ func (e *Error) Error() string {
 
 // Is reports whether the error is of the class target names (ErrNotFound, ErrRateLimit, …).
 func (e *Error) Is(target error) bool {
+	if target == ErrSocialMCP {
+		return true
+	}
 	c, ok := target.(*statusClass)
 	if !ok {
 		return false
@@ -89,9 +92,36 @@ func (e *ConnectionError) Error() string {
 
 func (e *ConnectionError) Unwrap() error { return e.Err }
 
-// Is matches ErrConnection always, and ErrTimeout when the request timed out.
+// Is matches ErrSocialMCP and ErrConnection always, and ErrTimeout when the request timed out.
 func (e *ConnectionError) Is(target error) bool {
-	return target == ErrConnection || (e.Timeout && target == ErrTimeout)
+	return target == ErrSocialMCP || target == ErrConnection || (e.Timeout && target == ErrTimeout)
+}
+
+// ErrSocialMCP matches every error this package returns: API errors, connection errors, timeouts,
+// answers it can't read, files it can't upload, and a missing API key. When the error has a cause
+// (the context was canceled, a file doesn't exist…), errors.Is and errors.As still find it.
+var ErrSocialMCP = errors.New("socialmcp: error")
+
+// clientError is an error raised by the client itself rather than by the API.
+type clientError struct {
+	msg string
+	err error
+}
+
+func (e *clientError) Error() string {
+	if e.err != nil {
+		return "socialmcp: " + e.msg + ": " + e.err.Error()
+	}
+	return "socialmcp: " + e.msg
+}
+
+func (e *clientError) Unwrap() error { return e.err }
+
+func (e *clientError) Is(target error) bool { return target == ErrSocialMCP }
+
+// newError returns an error matching ErrSocialMCP; err, when not nil, is its cause.
+func newError(err error, format string, args ...any) error {
+	return &clientError{msg: fmt.Sprintf(format, args...), err: err}
 }
 
 var (
@@ -100,7 +130,7 @@ var (
 	// ErrTimeout matches a *ConnectionError for a request that took longer than the timeout.
 	ErrTimeout = errors.New("socialmcp: timeout")
 	// ErrNoAPIKey is returned by NewClient when no API key was given or found in SOCIALMCP_API_KEY.
-	ErrNoAPIKey = errors.New("socialmcp: no API key. Pass socialmcp.WithAPIKey or set the SOCIALMCP_API_KEY environment variable. Create a key at " + keysURL)
+	ErrNoAPIKey error = &clientError{msg: "no API key. Pass socialmcp.WithAPIKey or set the SOCIALMCP_API_KEY environment variable. Create a key at " + keysURL}
 )
 
 func newAPIError(status int, body []byte, header http.Header) *Error {

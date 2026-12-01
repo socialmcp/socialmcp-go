@@ -93,8 +93,29 @@ func TestLiveSchedulesFindsEditsCancelsAndDeletesAPost(t *testing.T) {
 		}
 	}()
 
+	beforeEdit := time.Now().Add(-time.Second)
 	edited := must[*socialmcp.Post](t)(c.Posts.Update(ctx, created.ID, socialmcp.PostUpdateParams{Text: "SDK live test, edited"}))
 	equal(t, edited.Parts[0].Text, "SDK live test, edited")
+	if edited.UpdatedAt.Before(beforeEdit) {
+		t.Fatalf("updatedAt %v is before the edit (%v)", edited.UpdatedAt, beforeEdit)
+	}
+
+	// UpdatedSince finds the edited post, the least recently changed first.
+	var changed []socialmcp.Post
+	for p, err := range c.Posts.ListAll(ctx, socialmcp.PostListParams{UpdatedSince: beforeEdit, Limit: 2}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed = append(changed, p)
+	}
+	if !slices.ContainsFunc(changed, func(p socialmcp.Post) bool { return p.ID == created.ID }) {
+		t.Fatalf("updatedSince did not find %s", created.ID)
+	}
+	for i, p := range changed {
+		if p.UpdatedAt.Before(beforeEdit.Truncate(time.Millisecond)) || (i > 0 && p.UpdatedAt.Before(changed[i-1].UpdatedAt)) {
+			t.Fatalf("post %d of %d changed at %v: not since %v, or out of order", i, len(changed), p.UpdatedAt, beforeEdit)
+		}
+	}
 
 	var found []string
 	for p, err := range c.Posts.ListAll(ctx, socialmcp.PostListParams{From: when.Add(-24 * time.Hour), To: when.Add(24 * time.Hour)}) {

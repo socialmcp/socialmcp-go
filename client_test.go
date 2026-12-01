@@ -638,3 +638,272 @@ func TestUploadNeedsASize(t *testing.T) {
 type readerAtOnly struct{}
 
 func (readerAtOnly) ReadAt(p []byte, off int64) (int, error) { return 0, fmt.Errorf("unused") }
+
+// --- rules added after the first review ---
+
+func TestOwnHeadersWinOverWithHeader(t *testing.T) {
+	f := newFakeAPI(t)
+	f.on("GET", "/api/v1/me", reply(200, obj{"user": obj{"id": "u1"}}))
+	c := newClient(t, f,
+		socialmcp.WithHeader("Authorization", "Bearer someone_else"),
+		socialmcp.WithHeader("User-Agent", "spoof/1"),
+		socialmcp.WithHeader("X-SocialMCP-Client", "spoof/1"))
+	must[*socialmcp.Me](t)(c.Me(ctx))
+	h := f.requests()[0].Header
+	equal(t, h.Values("Authorization"), []string{"Bearer smcp_test"})
+	equal(t, h.Values("User-Agent"), []string{"socialmcp-go/" + socialmcp.Version})
+	equal(t, h.Values("X-SocialMCP-Client"), []string{"go/" + socialmcp.Version})
+}
+
+func TestNeverPrintsTheUploadLink(t *testing.T) {
+	f := newFakeAPI(t)
+	f.on("POST", "/api/v1/uploads", reply(201, obj{"id": "upl_1", "mediaId": "med_1", "size": 25, "partSize": 10, "parts": 3, "uploadUrl": "https://up.example/secret_link", "expiresAt": "2030-01-01T00:00:00.000Z"}))
+	c := newClient(t, f)
+	up := must[*socialmcp.Upload](t)(c.Uploads.Create(ctx, socialmcp.UploadCreateParams{Size: 25}))
+	equal(t, up.UploadURL, "https://up.example/secret_link")
+	for _, format := range []string{"%v", "%+v", "%#v", "%s"} {
+		for _, v := range []any{up, *up} {
+			if out := fmt.Sprintf(format, v); strings.Contains(out, "secret_link") {
+				t.Fatalf("%s of %T shows the upload link: %s", format, v, out)
+			}
+		}
+	}
+	if out := fmt.Sprint(*up); !strings.Contains(out, "upl_1") || !strings.Contains(out, "med_1") {
+		t.Fatalf("String should still describe the upload: %s", out)
+	}
+}
+
+func TestEveryErrorIsASocialMCPError(t *testing.T) {
+	f := newFakeAPI(t)
+	f.on("GET", "/api/v1/posts/pst_1", reply(404, apiError("not_found", "No post")))
+	f.on("GET", "/api/v1/me", func(_ *seen, w http.ResponseWriter) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			conn.Close()
+		}
+	})
+	c := newClient(t, f, socialmcp.WithMaxRetries(0))
+	_, apiErr := c.Posts.Get(ctx, "pst_1")
+	_, connErr := c.Me(ctx)
+	_, fileErr := c.Media.UploadFile(ctx, filepath.Join(t.TempDir(), "missing.png"), socialmcp.UploadParams{})
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, ctxErr := c.Settings.Get(canceled)
+	t.Setenv("SOCIALMCP_API_KEY", "")
+	_, keyErr := socialmcp.NewClient()
+	for _, err := range []error{apiErr, connErr, fileErr, ctxErr, keyErr} {
+		if !errors.Is(err, socialmcp.ErrSocialMCP) {
+			t.Fatalf("%T %v does not match ErrSocialMCP", err, err)
+		}
+	}
+	// Causes stay reachable.
+	if !errors.Is(fileErr, os.ErrNotExist) || !errors.Is(ctxErr, context.Canceled) || !errors.Is(keyErr, socialmcp.ErrNoAPIKey) {
+		t.Fatalf("lost the cause: %v / %v / %v", fileErr, ctxErr, keyErr)
+	}
+}
+
+func TestA2xxBodyThatIsNotJSONIsASocialMCPErrorAndIsNotRetried(t *testing.T) {
+	f := newFakeAPI(t)
+	f.on("GET", "/api/v1/settings", func(_ *seen, w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte("<html>maintenance</html>"))
+	})
+	c := newClient(t, f)
+	_, err := c.Settings.Get(ctx)
+	if !errors.Is(err, socialmcp.ErrSocialMCP) || errors.Is(err, socialmcp.ErrAPI) {
+		t.Fatalf("got %T %v, want a SocialMCP error that is not an API error", err, err)
+	}
+	if !strings.Contains(err.Error(), "maintenance") {
+		t.Fatalf("the message should show the body: %v", err)
+	}
+	equal(t, len(f.requests()), 1)
+}
+
+func TestAnAnswerMissingARequiredListIsAnError(t *testing.T) {
+	f := newFakeAPI(t)
+	f.on("GET", "/api/v1/networks", reply(200, obj{}))
+	f.on("GET", "/api/v1/accounts", reply(200, obj{"accounts": nil}))
+	f.on("GET", "/api/v1/posting-times/open", reply(200, obj{}))
+	f.on("GET", "/api/v1/posting-times/next", reply(200, obj{}))
+	f.on("GET", "/api/v1/posts", reply(200, obj{"nextCursor": nil}))
+	c := newClient(t, f)
+	_, e1 := c.Networks.List(ctx)
+	_, e2 := c.Accounts.List(ctx)
+	_, e3 := c.PostingTimes.Open(ctx, socialmcp.OpenPostingTimesParams{From: time.Now(), To: time.Now().Add(time.Hour)})
+	_, e4 := c.PostingTimes.Next(ctx, socialmcp.NextPostingTimesParams{Accounts: []string{"acc_1"}})
+	_, e5 := c.Posts.List(ctx, socialmcp.PostListParams{})
+	for i, err := range []error{e1, e2, e3, e4, e5} {
+		if !errors.Is(err, socialmcp.ErrSocialMCP) || !strings.Contains(err.Error(), "list") {
+			t.Fatalf("call %d: got %v, want an error about the missing list", i+1, err)
+		}
+	}
+
+	// An empty list is fine.
+	f2 := newFakeAPI(t)
+	f2.on("GET", "/api/v1/accounts", reply(200, obj{"accounts": []obj{}}))
+	accounts := must[[]socialmcp.Account](t)(newClient(t, f2).Accounts.List(ctx))
+	equal(t, len(accounts), 0)
+}
+
+func TestRetryAfterThatIsNotAFiniteNumberFallsBackToBackoff(t *testing.T) {
+	for _, v := range []string{"Infinity", "NaN", "-Inf"} {
+		f := newFakeAPI(t)
+		f.onTimes("GET", "/api/v1/me", 1, reply(503, apiError("busy", "Busy"), "Retry-After", v))
+		f.on("GET", "/api/v1/me", reply(200, obj{"user": obj{"id": "u1"}}))
+		c := newClient(t, f)
+		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		start := time.Now()
+		_, err := c.Me(cctx)
+		cancel()
+		if err != nil {
+			t.Fatalf("Retry-After %q: %v", v, err)
+		}
+		// The first backoff is 0.5 s with up to 25 % jitter off.
+		if d := time.Since(start); d < 350*time.Millisecond || d > 1500*time.Millisecond {
+			t.Fatalf("Retry-After %q: waited %v, want the 0.5 s backoff", v, d)
+		}
+	}
+}
+
+func TestTimeoutCoversReadingTheBody(t *testing.T) {
+	f := newFakeAPI(t)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	f.on("GET", "/api/v1/settings", func(_ *seen, w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"timezone":`))
+		w.(http.Flusher).Flush()
+		<-release
+	})
+	c := newClient(t, f)
+	start := time.Now()
+	_, err := c.Settings.Get(ctx, socialmcp.WithTimeout(100*time.Millisecond), socialmcp.WithMaxRetries(0))
+	if !errors.Is(err, socialmcp.ErrTimeout) {
+		t.Fatalf("got %v", err)
+	}
+	if time.Since(start) > time.Second {
+		t.Fatal("did not time out while reading the body")
+	}
+}
+
+func TestRefusesAnEmptyFileBeforeAnyRequest(t *testing.T) {
+	f := newFakeAPI(t)
+	c := newClient(t, f)
+	file := filepath.Join(t.TempDir(), "empty.png")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err1 := c.Media.UploadFile(ctx, file, socialmcp.UploadParams{})
+	_, err2 := c.Media.Upload(ctx, bytes.NewReader(nil), socialmcp.UploadParams{Filename: "clip.mp4"})
+	for _, err := range []error{err1, err2} {
+		if !errors.Is(err, socialmcp.ErrSocialMCP) || !strings.Contains(err.Error(), "0 bytes") {
+			t.Fatalf("got %v", err)
+		}
+	}
+	equal(t, len(f.requests()), 0)
+}
+
+func TestAGenericContentTypeFallsBackToTheExtension(t *testing.T) {
+	for _, ct := range []string{"application/octet-stream", "binary/octet-stream"} {
+		f := newFakeAPI(t)
+		f.on("POST", "/api/v1/uploads", func(_ *seen, w http.ResponseWriter) {
+			send(w, 201, obj{"id": "upl_1", "mediaId": "med_vid", "size": 4, "partSize": 10, "parts": 1, "uploadUrl": f.URL + "/u/upl_1", "expiresAt": "2030-01-01T00:00:00.000Z"})
+		})
+		f.on("PUT", "/u/upl_1/parts/1", reply(200, obj{}))
+		f.on("POST", "/u/upl_1/complete", reply(200, obj{"id": "med_vid", "mime": "video/mp4", "size": 4, "alt": nil}))
+		c := newClient(t, f)
+		media := must[*socialmcp.Media](t)(c.Media.Upload(ctx, bytes.NewReader([]byte("vid!")), socialmcp.UploadParams{Filename: "clip.mp4", ContentType: ct}))
+		equal(t, media.ID, "med_vid")
+		equal(t, f.requests()[0].Path, "/api/v1/uploads")
+	}
+
+	// An explicit video type wins over the extension.
+	f := newFakeAPI(t)
+	f.on("POST", "/api/v1/uploads", func(_ *seen, w http.ResponseWriter) {
+		send(w, 201, obj{"id": "upl_2", "mediaId": "med_2", "size": 4, "partSize": 10, "parts": 1, "uploadUrl": f.URL + "/u/upl_2", "expiresAt": "2030-01-01T00:00:00.000Z"})
+	})
+	f.on("PUT", "/u/upl_2/parts/1", reply(200, obj{}))
+	f.on("POST", "/u/upl_2/complete", reply(200, obj{"id": "med_2", "mime": "video/mp4", "size": 4, "alt": nil}))
+	c := newClient(t, f)
+	must[*socialmcp.Media](t)(c.Media.Upload(ctx, bytes.NewReader([]byte("vid!")), socialmcp.UploadParams{Filename: "clip.bin", ContentType: "video/mp4"}))
+	equal(t, f.requests()[0].Path, "/api/v1/uploads")
+}
+
+// slowVideoAPI answers an upload whose part and complete each take delay.
+func slowVideoAPI(t *testing.T, delay time.Duration) *fakeAPI {
+	f := newFakeAPI(t)
+	f.on("POST", "/api/v1/uploads", func(_ *seen, w http.ResponseWriter) {
+		send(w, 201, obj{"id": "upl_s", "mediaId": "med_s", "size": 4, "partSize": 10, "parts": 1, "uploadUrl": f.URL + "/u/upl_s", "expiresAt": "2030-01-01T00:00:00.000Z"})
+	})
+	f.on("PUT", "/u/upl_s/parts/1", func(_ *seen, w http.ResponseWriter) {
+		time.Sleep(delay)
+		send(w, 200, obj{})
+	})
+	f.on("POST", "/u/upl_s/complete", func(_ *seen, w http.ResponseWriter) {
+		time.Sleep(delay)
+		send(w, 200, obj{"id": "med_s", "mime": "video/mp4", "size": 4, "alt": nil})
+	})
+	return f
+}
+
+func TestVideoPartsAndCompleteGetLongerThanTheClientTimeout(t *testing.T) {
+	f := slowVideoAPI(t, 300*time.Millisecond)
+	c := newClient(t, f, socialmcp.WithTimeout(100*time.Millisecond), socialmcp.WithMaxRetries(0))
+	media := must[*socialmcp.Media](t)(c.Media.Upload(ctx, bytes.NewReader([]byte("vid!")), socialmcp.UploadParams{Filename: "clip.mp4"}))
+	equal(t, media.ID, "med_s")
+}
+
+func TestATimeoutGivenForTheUploadAppliesToItsParts(t *testing.T) {
+	f := slowVideoAPI(t, 300*time.Millisecond)
+	c := newClient(t, f, socialmcp.WithMaxRetries(0))
+	_, err := c.Media.Upload(ctx, bytes.NewReader([]byte("vid!")), socialmcp.UploadParams{Filename: "clip.mp4"}, socialmcp.WithTimeout(100*time.Millisecond))
+	if !errors.Is(err, socialmcp.ErrTimeout) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestListAllStopsOnAnEmptyNextCursor(t *testing.T) {
+	f := newFakeAPI(t)
+	f.on("GET", "/api/v1/posts", reply(200, obj{"posts": []obj{post(obj{"id": "a"})}, "nextCursor": ""}))
+	c := newClient(t, f)
+	var ids []string
+	for p, err := range c.Posts.ListAll(ctx, socialmcp.PostListParams{}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, p.ID)
+	}
+	equal(t, ids, []string{"a"})
+	equal(t, len(f.requests()), 1)
+}
+
+func TestListsPostsUpdatedSinceAndListAllKeepsTheFilter(t *testing.T) {
+	f := newFakeAPI(t)
+	f.on("GET", "/api/v1/posts", func(s *seen, w http.ResponseWriter) {
+		switch s.Query.Get("cursor") {
+		case "":
+			send(w, 200, obj{"posts": []obj{post(obj{"id": "a", "status": "published", "updatedAt": "2030-01-02T10:00:00.000Z"})}, "nextCursor": "c2"})
+		default:
+			send(w, 200, obj{"posts": []obj{post(obj{"id": "b", "status": "failed", "updatedAt": "2030-01-02T11:30:00.000Z"})}, "nextCursor": nil})
+		}
+	})
+	c := newClient(t, f)
+	since := time.Date(2030, 1, 2, 9, 0, 0, 0, time.FixedZone("CET", 3600))
+	var last time.Time
+	var ids []string
+	for p, err := range c.Posts.ListAll(ctx, socialmcp.PostListParams{UpdatedSince: since, Status: []socialmcp.PostStatus{socialmcp.PostStatusPublished, socialmcp.PostStatusFailed}}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, p.ID)
+		last = p.UpdatedAt
+	}
+	equal(t, ids, []string{"a", "b"})
+	equal(t, last, time.Date(2030, 1, 2, 11, 30, 0, 0, time.UTC))
+	for _, s := range f.requests() {
+		equal(t, s.Query.Get("updatedSince"), "2030-01-02T08:00:00.000Z")
+	}
+	equal(t, len(f.requests()), 2)
+}

@@ -150,6 +150,20 @@ for post, err := range client.Posts.ListAll(ctx, socialmcp.PostListParams{
 	}
 	client.Posts.Retry(ctx, post.ID)
 }
+
+// Catch every post that published or failed since you last checked: the least recently changed
+// come first, so keep the UpdatedAt of the last one and pass it next time.
+lastChecked := time.Now().Add(-time.Hour)
+for post, err := range client.Posts.ListAll(ctx, socialmcp.PostListParams{
+	UpdatedSince: lastChecked,
+	Status:       []socialmcp.PostStatus{socialmcp.PostStatusPublished, socialmcp.PostStatusPartial, socialmcp.PostStatusFailed},
+}) {
+	if err != nil {
+		return err
+	}
+	fmt.Println(post.Status, post.ID)
+	lastChecked = post.UpdatedAt
+}
 ```
 
 ### Edit, cancel, delete
@@ -207,8 +221,9 @@ case err != nil:
 | 5xx | `ErrInternalServer` |
 | any of these | `ErrAPI` (the error is a `*socialmcp.Error` with `Status`, `Code`, `Message`, `Details`, `Header`) |
 | no answer | `ErrConnection`, and `ErrTimeout` when it timed out (a `*socialmcp.ConnectionError`) |
+| anything | `ErrSocialMCP` matches every error this package returns, including an answer it can't read and a file it can't upload |
 
-If your `ctx` is canceled or its deadline passes, you get `ctx.Err()` back.
+If your `ctx` is canceled or its deadline passes, `errors.Is(err, context.Canceled)` (or `context.DeadlineExceeded`) still works.
 
 ## Retries
 

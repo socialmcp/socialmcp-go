@@ -3,7 +3,6 @@ package socialmcp
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -13,10 +12,24 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // imageLimit is the largest file sent straight to POST /media; anything bigger uses an upload link.
 const imageLimit = 5 * 1024 * 1024
+
+// partTimeout is the default timeout for each video part (up to 16 MB) and for completing the
+// upload: slow uplinks need minutes.
+const partTimeout = 10 * time.Minute
+
+// timeoutGiven reports whether opts set a timeout.
+func timeoutGiven(opts []Option) bool {
+	var cfg config
+	for _, o := range opts {
+		o(&cfg)
+	}
+	return cfg.timeoutSet
+}
 
 var contentTypes = map[string]string{
 	".jpg":  "image/jpeg",
@@ -41,7 +54,7 @@ func (s *MediaService) Create(ctx context.Context, params MediaCreateParams, opt
 func (s *MediaService) UploadFile(ctx context.Context, path string, params UploadParams, opts ...Option) (*Media, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("socialmcp: %w", err)
+		return nil, newError(err, "opening the file")
 	}
 	defer f.Close()
 	return s.Upload(ctx, f, params, opts...)
@@ -65,11 +78,11 @@ func (s *MediaService) Upload(ctx context.Context, r io.ReaderAt, params UploadP
 		case interface{ Stat() (os.FileInfo, error) }:
 			fi, err := v.Stat()
 			if err != nil {
-				return nil, fmt.Errorf("socialmcp: %w", err)
+				return nil, newError(err, "reading the file's size")
 			}
 			size = fi.Size()
 		default:
-			return nil, errors.New("socialmcp: can't tell the file's size: set UploadParams.Size")
+			return nil, newError(nil, "can't tell the file's size: set UploadParams.Size")
 		}
 	}
 	name := params.Filename
@@ -80,8 +93,12 @@ func (s *MediaService) Upload(ctx context.Context, r io.ReaderAt, params UploadP
 			name = "file"
 		}
 	}
-	ctype := params.ContentType
-	if ctype == "" {
+	if size == 0 {
+		return nil, newError(nil, "%s is empty (0 bytes): there is nothing to upload", name)
+	}
+	// An explicit video/… type means a video. No type, or a generic one, falls back to the extension.
+	ctype := strings.ToLower(strings.TrimSpace(strings.SplitN(params.ContentType, ";", 2)[0]))
+	if ctype == "" || ctype == "application/octet-stream" || ctype == "binary/octet-stream" {
 		ctype = contentTypes[strings.ToLower(filepath.Ext(name))]
 	}
 
@@ -101,7 +118,14 @@ func (s *MediaService) Upload(ctx context.Context, r io.ReaderAt, params UploadP
 	// Check the link fits the file before sending anything: every part PartSize bytes, the last one
 	// smaller.
 	if up.Size != size || up.PartSize <= 0 || int64(up.Parts) != (size+up.PartSize-1)/up.PartSize {
-		return nil, fmt.Errorf("socialmcp: unexpected answer from the API: the upload link wants %d parts of %d bytes for %d bytes, but the file is %d bytes", up.Parts, up.PartSize, up.Size, size)
+		return nil, newError(nil, "unexpected answer from the API: the upload link wants %d parts of %d bytes for %d bytes, but the file is %d bytes", up.Parts, up.PartSize, up.Size, size)
+	}
+	// Sending a part takes as long as the connection needs: unless a timeout was given for this
+	// upload, each part (and complete, which puts the video together) gets 10 minutes, or the
+	// client's timeout if that's longer.
+	partOpts := opts
+	if !timeoutGiven(opts) && s.c.cfg.timeout > 0 && s.c.cfg.timeout < partTimeout {
+		partOpts = append(append([]Option(nil), opts...), WithTimeout(partTimeout))
 	}
 	for n := 1; n <= up.Parts; n++ {
 		start := int64(n-1) * up.PartSize
@@ -112,11 +136,11 @@ func (s *MediaService) Upload(ctx context.Context, r io.ReaderAt, params UploadP
 			raw:    func() io.Reader { return io.NewSectionReader(r, start, length) },
 			rawLen: length,
 		}
-		if err := s.c.do(ctx, req, nil, opts); err != nil {
+		if err := s.c.do(ctx, req, nil, partOpts); err != nil {
 			return nil, err
 		}
 	}
-	return call[Media](ctx, s.c, request{method: http.MethodPost, url: up.UploadURL + "/complete"}, opts)
+	return call[Media](ctx, s.c, request{method: http.MethodPost, url: up.UploadURL + "/complete"}, partOpts)
 }
 
 func multipartBody(file io.Reader, name, ctype, alt string) ([]byte, string, error) {
@@ -133,7 +157,7 @@ func multipartBody(file io.Reader, name, ctype, alt string) ([]byte, string, err
 		return nil, "", err
 	}
 	if _, err := io.Copy(part, file); err != nil {
-		return nil, "", fmt.Errorf("socialmcp: reading the file: %w", err)
+		return nil, "", newError(err, "reading the file")
 	}
 	if alt != "" {
 		if err := w.WriteField("alt", alt); err != nil {

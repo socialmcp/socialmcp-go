@@ -18,7 +18,7 @@ func (s *NetworksService) List(ctx context.Context, opts ...Option) ([]NetworkIn
 		Networks []NetworkInfo `json:"networks"`
 	}
 	err := s.c.do(ctx, request{method: http.MethodGet, path: "/networks"}, &out, opts)
-	return out.Networks, err
+	return required(out.Networks, "networks", err)
 }
 
 // SettingsService reads and changes your posting settings.
@@ -43,7 +43,7 @@ func (s *AccountsService) List(ctx context.Context, opts ...Option) ([]Account, 
 		Accounts []Account `json:"accounts"`
 	}
 	err := s.c.do(ctx, request{method: http.MethodGet, path: "/accounts"}, &out, opts)
-	return out.Accounts, err
+	return required(out.Accounts, "accounts", err)
 }
 
 // Update changes an account's settings.
@@ -80,7 +80,7 @@ func (s *PostingTimesService) Open(ctx context.Context, params OpenPostingTimesP
 		Open []OpenPostingTime `json:"open"`
 	}
 	err := s.c.do(ctx, request{method: http.MethodGet, path: "/posting-times/open", query: q}, &out, opts)
-	return out.Open, err
+	return required(out.Open, "open", err)
 }
 
 // Next returns each account's next open slot, as Posts.Create with PostingTimeNext would use them.
@@ -95,7 +95,7 @@ func (s *PostingTimesService) Next(ctx context.Context, params NextPostingTimesP
 		Next []OpenPostingTime `json:"next"`
 	}
 	err := s.c.do(ctx, request{method: http.MethodGet, path: "/posting-times/next", query: q}, &out, opts)
-	return out.Next, err
+	return required(out.Next, "next", err)
 }
 
 // LoginLinksService makes links that open the dashboard already signed in.
@@ -135,7 +135,12 @@ func (s *PostsService) List(ctx context.Context, params PostListParams, opts ...
 		q.Set("limit", strconv.Itoa(params.Limit))
 	}
 	setQuery(q, "cursor", params.Cursor)
-	return call[PostPage](ctx, s.c, request{method: http.MethodGet, path: "/posts", query: q}, opts)
+	setQuery(q, "updatedSince", FormatTime(params.UpdatedSince))
+	page, err := call[PostPage](ctx, s.c, request{method: http.MethodGet, path: "/posts", query: q}, opts)
+	if err == nil && page.Posts == nil {
+		return nil, newError(nil, "unexpected answer from the API: no posts list")
+	}
+	return page, err
 }
 
 // ListAll returns every post matching params, fetching pages as you go:
@@ -209,4 +214,16 @@ func setQuery(q url.Values, key, value string) {
 	if value != "" {
 		q.Set(key, value)
 	}
+}
+
+// required returns list, or an error when the answer had no list under key (a JSON null or nothing).
+// An empty list is fine: decoding [] gives a non-nil slice.
+func required[T any](list []T, key string, err error) ([]T, error) {
+	if err != nil {
+		return nil, err
+	}
+	if list == nil {
+		return nil, newError(nil, "unexpected answer from the API: no %s list", key)
+	}
+	return list, nil
 }

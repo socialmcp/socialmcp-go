@@ -125,7 +125,7 @@ func apiError(code, message string) obj {
 func post(over obj) obj {
 	p := obj{
 		"id": "pst_1", "status": "scheduled", "kind": "post", "parts": []obj{{"text": "hello"}},
-		"scheduledAt": "2030-01-01T09:00:00.000Z", "slotAt": nil, "splitFrom": nil, "publishedAt": nil,
+		"scheduledAt": "2030-01-01T09:00:00.000Z", "slotAt": nil, "splitFrom": nil, "publishedAt": nil, "updatedAt": "2030-01-01T08:00:00.000Z",
 		"createdVia": "api", "createdByAgent": nil, "needsApproval": false, "targets": []obj{},
 	}
 	for k, v := range over {
