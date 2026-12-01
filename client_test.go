@@ -481,6 +481,17 @@ func TestTimesOut(t *testing.T) {
 	}
 }
 
+func TestTimeoutZeroMeansNoTimeout(t *testing.T) {
+	f := newFakeAPI(t)
+	f.on("GET", "/api/v1/settings", func(_ *seen, w http.ResponseWriter) {
+		time.Sleep(50 * time.Millisecond)
+		send(w, 200, obj{"timezone": "UTC"})
+	})
+	c := newClient(t, f, socialmcp.WithTimeout(0), socialmcp.WithMaxRetries(0))
+	s := must[*socialmcp.Settings](t)(c.Settings.Get(ctx))
+	equal(t, s.Timezone, "UTC")
+}
+
 func TestStopsRetryingWhenTheContextIsCanceled(t *testing.T) {
 	f := newFakeAPI(t)
 	f.on("GET", "/api/v1/me", reply(503, apiError("busy", "Busy"), "Retry-After", "30"))
@@ -569,6 +580,24 @@ func TestUploadsAVideoInPartsWithoutTheAPIKey(t *testing.T) {
 	complete := r[len(r)-1]
 	equal(t, complete.Path, "/u/upl_1/complete")
 	equal(t, complete.Header.Get("Authorization"), "")
+}
+
+func TestRefusesAnUploadLinkWhosePartsDoNotFitTheFile(t *testing.T) {
+	// (parts, partSize) the API might wrongly answer for a 25-byte file.
+	for _, tc := range []struct{ parts, partSize int }{{4, 10}, {2, 10}, {1, 0}} {
+		f := newFakeAPI(t)
+		f.on("POST", "/api/v1/uploads", reply(201, obj{"id": "upl_9", "mediaId": "med_9", "size": 25, "partSize": tc.partSize, "parts": tc.parts, "uploadUrl": f.URL + "/u/upl_9", "expiresAt": "2030-01-01T00:00:00.000Z"}))
+		f.on("PUT", `^/u/upl_9/parts/\d$`, reply(200, obj{}))
+		f.on("POST", "/u/upl_9/complete", reply(200, obj{"id": "med_9", "mime": "video/mp4", "size": 25, "alt": nil}))
+		c := newClient(t, f)
+		_, err := c.Media.Upload(ctx, bytes.NewReader(make([]byte, 25)), socialmcp.UploadParams{Filename: "a.mp4"})
+		if err == nil || !strings.Contains(err.Error(), "parts") {
+			t.Fatalf("%d parts of %d: got %v, want an error about the parts", tc.parts, tc.partSize, err)
+		}
+		if n := len(f.requests()); n != 1 {
+			t.Fatalf("%d parts of %d: %d requests, want only the create", tc.parts, tc.partSize, n)
+		}
+	}
 }
 
 func TestUploadsAnImageOver5MBThroughAnUploadLink(t *testing.T) {

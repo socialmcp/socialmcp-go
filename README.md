@@ -220,7 +220,7 @@ Network errors, timeouts and 5xx answers are retried twice with backoff, honouri
 client, err := socialmcp.NewClient(
 	socialmcp.WithAPIKey("smcp_..."),                          // default: SOCIALMCP_API_KEY
 	socialmcp.WithBaseURL("https://getsocialmcp.com/api/v1"), // default: SOCIALMCP_BASE_URL, then this
-	socialmcp.WithTimeout(60*time.Second),                    // per attempt
+	socialmcp.WithTimeout(60*time.Second),                    // per attempt; 0 means no timeout
 	socialmcp.WithMaxRetries(2),
 	socialmcp.WithHTTPClient(&http.Client{}),                 // for a proxy or tracing
 )

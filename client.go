@@ -71,6 +71,7 @@ func WithBaseURL(u string) Option {
 }
 
 // WithTimeout sets how long one attempt may take before it is abandoned. Default 60 seconds.
+// Zero (or less) means no timeout, like http.Client's Timeout; the context's deadline still applies.
 func WithTimeout(d time.Duration) Option { return func(c *config) { c.timeout = d } }
 
 // WithMaxRetries sets how many times a network error, timeout or 5xx answer is retried. Default 2.
@@ -181,7 +182,13 @@ func (c *Client) do(ctx context.Context, req request, out any, opts []Option) er
 	}
 
 	for attempt := 0; ; attempt++ {
-		actx, cancel := context.WithTimeout(ctx, cfg.timeout)
+		var actx context.Context
+		var cancel context.CancelFunc
+		if cfg.timeout > 0 {
+			actx, cancel = context.WithTimeout(ctx, cfg.timeout)
+		} else {
+			actx, cancel = context.WithCancel(ctx)
+		}
 		var body io.Reader
 		var length int64
 		switch {

@@ -98,6 +98,11 @@ func (s *MediaService) Upload(ctx context.Context, r io.ReaderAt, params UploadP
 	if err != nil {
 		return nil, err
 	}
+	// Check the link fits the file before sending anything: every part PartSize bytes, the last one
+	// smaller.
+	if up.Size != size || up.PartSize <= 0 || int64(up.Parts) != (size+up.PartSize-1)/up.PartSize {
+		return nil, fmt.Errorf("socialmcp: unexpected answer from the API: the upload link wants %d parts of %d bytes for %d bytes, but the file is %d bytes", up.Parts, up.PartSize, up.Size, size)
+	}
 	for n := 1; n <= up.Parts; n++ {
 		start := int64(n-1) * up.PartSize
 		length := min(up.PartSize, size-start)
