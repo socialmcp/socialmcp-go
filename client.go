@@ -29,7 +29,7 @@ import (
 )
 
 // Version is this package's version.
-const Version = "0.1.0"
+const Version = "0.2.0"
 
 // DefaultBaseURL is where the SocialMCP API lives.
 const DefaultBaseURL = "https://getsocialmcp.com/api/v1"

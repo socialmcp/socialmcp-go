@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - X Articles: `Posts.Create` with `Article: &socialmcp.Article{Title, Cover}` and `Text` publishes the text (Markdown) as a long-form post on X. `Part.Article` does the same on a part, for `Posts.Update` and `Overrides`.
 - `Post.Kind` can be `article`; `NetworkInfo` has `Articles` and `Documents`; an account's `X` has `AllowsArticles`.
