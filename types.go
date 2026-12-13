@@ -75,6 +75,11 @@ type NetworkInfo struct {
 	Threads bool `json:"threads"`
 	// MaxImages is images per post (per part in a thread).
 	MaxImages int `json:"maxImages"`
+	// Documents reports whether the network takes a PDF document in a post (LinkedIn shows it as a carousel).
+	Documents bool `json:"documents"`
+	// Articles reports whether the network has Articles: long-form posts with a title, written in
+	// Markdown (X, for accounts with an X subscription).
+	Articles bool `json:"articles"`
 	raw
 }
 
@@ -127,6 +132,8 @@ type AccountX struct {
 	Subscription    *string `json:"subscription"`
 	LongPosts       string  `json:"longPosts"`
 	AllowsLongPosts *bool   `json:"allowsLongPosts"`
+	// AllowsArticles reports whether the account can publish X Articles (it has an X subscription).
+	AllowsArticles bool `json:"allowsArticles"`
 }
 
 // Account is a connected social account.
@@ -175,11 +182,28 @@ type OpenPostingTime struct {
 	AccountIDs []string  `json:"accountIds"`
 }
 
+// Article makes a part an X Article: a long-form post with a title, for X accounts with an X
+// subscription. The part's text is the body in Markdown: # and ## headings, **bold**, *italic*,
+// ~~strikethrough~~, links, lists, > quotes, --- dividers, code blocks, tables, $$ LaTeX $$, an
+// uploaded image as ![description](mediaId "caption") on its own line, and a link to a post on X on
+// its own line to embed it. An Article is a single part. Other networks have no Articles: leave them
+// out, or give them their own version in Overrides.
+type Article struct {
+	// Title is up to 300 characters.
+	Title string `json:"title"`
+	// Cover is the cover image: an id from Media.Create or Media.Upload. Optional.
+	Cover string `json:"cover,omitempty"`
+}
+
 // Part is one post of a thread (or the whole post).
 type Part struct {
+	// Text of the part. For an Article, its body in Markdown.
 	Text string `json:"text"`
-	// MediaIDs from Media.Create or Media.Upload: images, or one video.
+	// MediaIDs from Media.Create or Media.Upload: images, or one video. For an Article this is
+	// worked out for you: its cover and the images in its text.
 	MediaIDs []string `json:"mediaIds,omitempty"`
+	// Article publishes this part as an X Article with this title.
+	Article *Article `json:"article,omitempty"`
 }
 
 // TikTokOptions are the choices TikTok asks for on every post.
@@ -222,11 +246,12 @@ type Target struct {
 
 // Post is a post (or thread) and its result on each network.
 type Post struct {
-	ID          string     `json:"id"`
-	Status      PostStatus `json:"status"`
-	Kind        string     `json:"kind"`
-	Parts       []Part     `json:"parts"`
-	ScheduledAt time.Time  `json:"scheduledAt"`
+	ID     string     `json:"id"`
+	Status PostStatus `json:"status"`
+	// Kind is "post", "thread" or "article" (an X Article).
+	Kind        string    `json:"kind"`
+	Parts       []Part    `json:"parts"`
+	ScheduledAt time.Time `json:"scheduledAt"`
 	// SlotAt is the posting slot this post was put in; nil when the post has a time of its own.
 	SlotAt *time.Time `json:"slotAt"`
 	// SplitFrom is set when this post was split off another one because its accounts' posting slots differ.
@@ -278,6 +303,8 @@ type Overrides map[Network][]Part
 type PostCreateParams struct {
 	// Text is shorthand for a single-part post.
 	Text string `json:"text,omitempty"`
+	// Article, with Text, publishes it as an X Article with this title (the text is its body in Markdown).
+	Article *Article `json:"article,omitempty"`
 	// Parts are one item per post in a thread, on networks that take threads.
 	Parts []Part `json:"parts,omitempty"`
 	// Networks default to your default networks (Settings) when nil. An empty, non-nil list is sent
@@ -320,6 +347,7 @@ func unlessNil[T any](s []T) *[]T {
 
 // PostUpdateParams edit or reschedule a post that hasn't gone out. Only what you set changes.
 type PostUpdateParams struct {
+	// Text is the new text. An Article keeps its title and cover; to change those, send Parts with Article.
 	Text  string `json:"text,omitempty"`
 	Parts []Part `json:"parts,omitempty"`
 	// ScheduledAt moves the post; zero leaves it.

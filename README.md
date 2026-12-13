@@ -120,6 +120,22 @@ fromLink, err := client.Media.Create(ctx, socialmcp.MediaCreateParams{URL: "http
 media, err := client.Media.Upload(ctx, bytes.NewReader(png), socialmcp.UploadParams{Filename: "chart.png"})
 ```
 
+### An X Article
+
+A long-form post with a title, written in Markdown: headings, bold, lists, quotes, code blocks, tables and images. Articles go to X only, on accounts with X Premium.
+
+```go
+cover, err := client.Media.UploadFile(ctx, "cover.png", socialmcp.UploadParams{})
+
+post, err := client.Posts.Create(ctx, socialmcp.PostCreateParams{
+	Article:  &socialmcp.Article{Title: "How we cut our build time in half", Cover: cover.ID}, // Cover is optional
+	Text:     "## The problem\n\nOur CI took **22 minutes**.\n\n- Cache the dependencies\n- Split the test suite",
+	Networks: []socialmcp.Network{socialmcp.NetworkX},
+})
+```
+
+To put an uploaded image in the body, give it a line of its own: `![What it shows](<image.ID> "Caption")`. `Accounts.List` says which X accounts can publish Articles (`account.X.AllowsArticles`).
+
 ### A different version for each network
 
 ```go

@@ -260,6 +260,78 @@ func TestSendsEmptyAccountAndNetworkListsInsteadOfDroppingThem(t *testing.T) {
 	equal(t, strings.TrimSpace(string(f.requests()[2].Body)), `{"text":"Hi","idempotencyKey":"k"}`)
 }
 
+func TestPublishesAnXArticleTitleAndCoverBesideTheMarkdownTextAndOnThePartWhenEditing(t *testing.T) {
+	f := newFakeAPI(t)
+	body := "# Why\n\nIt was **slow**."
+	article := obj{"title": "How we cut our build time in half", "cover": "med_cover"}
+	f.on("POST", "/api/v1/posts", reply(201, post(obj{"kind": "article", "parts": []obj{{"text": body, "article": article, "mediaIds": []string{"med_cover"}}}})))
+	f.on("PATCH", "/api/v1/posts/pst_1", reply(200, post(obj{"kind": "article", "parts": []obj{{"text": "Shorter.", "article": obj{"title": "A new title"}}}})))
+	c := newClient(t, f)
+
+	created := must[*socialmcp.CreatedPost](t)(c.Posts.Create(ctx, socialmcp.PostCreateParams{
+		Text:           body,
+		Article:        &socialmcp.Article{Title: "How we cut our build time in half", Cover: "med_cover"},
+		Networks:       []socialmcp.Network{socialmcp.NetworkX},
+		IdempotencyKey: "k",
+	}))
+	equal(t, f.requests()[0].JSON, obj{"text": body, "article": article, "networks": []any{"x"}, "idempotencyKey": "k"})
+	equal(t, created.Kind, "article")
+	equal(t, created.Parts[0].Article, &socialmcp.Article{Title: "How we cut our build time in half", Cover: "med_cover"})
+	equal(t, created.Parts[0].MediaIDs, []string{"med_cover"})
+
+	// No cover: it is left out, not sent as null or "".
+	edited := must[*socialmcp.Post](t)(c.Posts.Update(ctx, "pst_1", socialmcp.PostUpdateParams{
+		Parts: []socialmcp.Part{{Text: "Shorter.", Article: &socialmcp.Article{Title: "A new title"}}},
+	}))
+	equal(t, strings.TrimSpace(string(f.requests()[1].Body)), `{"parts":[{"text":"Shorter.","article":{"title":"A new title"}}]}`)
+	equal(t, edited.Parts[0].Article.Title, "A new title")
+	equal(t, edited.Parts[0].Article.Cover, "")
+}
+
+func TestAnArticleInANetworksOwnVersionAndInATargetsParts(t *testing.T) {
+	f := newFakeAPI(t)
+	f.on("POST", "/api/v1/posts", reply(201, post(obj{"targets": []obj{{
+		"id": "tgt_1", "accountId": "acc_1", "network": "x", "status": "scheduled",
+		"parts": []obj{{"text": "## Long", "article": obj{"title": "The long read"}}},
+	}}})))
+	c := newClient(t, f)
+	created := must[*socialmcp.CreatedPost](t)(c.Posts.Create(ctx, socialmcp.PostCreateParams{
+		Text:           "Short",
+		Overrides:      socialmcp.Overrides{socialmcp.NetworkX: {{Text: "## Long", Article: &socialmcp.Article{Title: "The long read"}}}},
+		IdempotencyKey: "k",
+	}))
+	equal(t, strings.TrimSpace(string(f.requests()[0].Body)),
+		`{"text":"Short","overrides":{"x":[{"text":"## Long","article":{"title":"The long read"}}]},"idempotencyKey":"k"}`)
+	equal(t, created.Targets[0].Parts[0].Article.Title, "The long read")
+	// A part that is no Article has none.
+	if created.Parts[0].Article != nil {
+		t.Fatalf("got %#v", created.Parts[0].Article)
+	}
+}
+
+func TestReadsWhichNetworksAndXAccountsTakeArticlesAndDocuments(t *testing.T) {
+	f := newFakeAPI(t)
+	f.on("GET", "/api/v1/networks", reply(200, obj{"networks": []obj{
+		{"id": "x", "articles": true, "documents": false},
+		{"id": "linkedin", "articles": false, "documents": true},
+		{"id": "bluesky"}, // an older server doesn't say
+	}}))
+	f.on("GET", "/api/v1/accounts", reply(200, obj{"accounts": []obj{
+		{"id": "acc_1", "network": "x", "x": obj{"subscription": "Premium", "longPosts": "auto", "allowsLongPosts": true, "allowsArticles": true}},
+		{"id": "acc_2", "network": "x", "x": obj{"subscription": nil, "longPosts": "auto", "allowsLongPosts": false}},
+	}}))
+	c := newClient(t, f)
+
+	networks := must[[]socialmcp.NetworkInfo](t)(c.Networks.List(ctx))
+	equal(t, []bool{networks[0].Articles, networks[0].Documents}, []bool{true, false})
+	equal(t, []bool{networks[1].Articles, networks[1].Documents}, []bool{false, true})
+	equal(t, []bool{networks[2].Articles, networks[2].Documents}, []bool{false, false})
+
+	accounts := must[[]socialmcp.Account](t)(c.Accounts.List(ctx))
+	equal(t, accounts[0].X.AllowsArticles, true)
+	equal(t, accounts[1].X.AllowsArticles, false)
+}
+
 func TestKeepsUnknownFieldsReachable(t *testing.T) {
 	f := newFakeAPI(t)
 	f.on("GET", "/api/v1/posts/pst_1", reply(200, post(obj{"brandNew": obj{"a": 1}})))
